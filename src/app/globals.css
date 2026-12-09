@@ -18,3 +18,91 @@ body {
     display: block !important;
   }
 }
+
+@media screen and (max-width: 767px) {
+  table:not(.no-mobile-cards),
+  table:not(.no-mobile-cards) tbody,
+  table:not(.no-mobile-cards) tfoot,
+  table:not(.no-mobile-cards) tr,
+  table:not(.no-mobile-cards) td {
+    display: block;
+    width: 100%;
+    min-width: 0 !important;
+  }
+
+  table:not(.no-mobile-cards) thead {
+    display: none;
+  }
+
+  table:not(.no-mobile-cards) tbody {
+    padding: 0.5rem;
+    background-color: #f8fafc;
+  }
+
+  table:not(.no-mobile-cards) tbody tr {
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.75rem;
+    margin-bottom: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+
+  table:not(.no-mobile-cards) tbody tr:last-child {
+    margin-bottom: 0;
+  }
+
+  table:not(.no-mobile-cards) tbody td {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.45rem 0.25rem !important;
+    border-bottom: 1px solid #f1f5f9;
+    text-align: right !important;
+    white-space: normal !important;
+  }
+
+  table:not(.no-mobile-cards) tbody td:last-child {
+    border-bottom: 0;
+  }
+
+  table:not(.no-mobile-cards) tbody td::before {
+    content: attr(data-label);
+    font-weight: 700;
+    font-size: 0.6875rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #64748b;
+    text-align: left;
+    flex-shrink: 0;
+    max-width: 45%;
+  }
+
+  table:not(.no-mobile-cards) tbody td[colspan]::before,
+  table:not(.no-mobile-cards) tbody td:not([data-label])::before {
+    display: none;
+  }
+
+  table:not(.no-mobile-cards) tbody td[colspan] {
+    justify-content: center;
+    text-align: center !important;
+  }
+
+  table:not(.no-mobile-cards) tfoot tr {
+    background-color: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.75rem;
+    margin: 0.5rem;
+    padding: 0.5rem 0.75rem;
+  }
+
+  table:not(.no-mobile-cards) tfoot td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.35rem 0.25rem !important;
+    text-align: right !important;
+  }
+}

@@ -899,6 +899,8 @@ export default function ServiceCenterApp() {
   const [serviceVehicleSearchQuery, setServiceVehicleSearchQuery] = useState('');
   const [serviceTypeSearchQuery, setServiceTypeSearchQuery] = useState('');
   const [showServicePickerDropdown, setShowServicePickerDropdown] = useState(false);
+  const [editingPickerJobPrices, setEditingPickerJobPrices] = useState({});
+  const [savingPickerJobId, setSavingPickerJobId] = useState(null);
   const [allServices, setAllServices] = useState([]);
   const [serviceHistory, setServiceHistory] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -1146,6 +1148,37 @@ export default function ServiceCenterApp() {
       window.removeEventListener('online', onOnline);
       clearInterval(intervalId);
     };
+  }, []);
+
+  // Automatically populate data-label attributes on table cells for mobile card layout
+  useEffect(() => {
+    const syncTableLabels = () => {
+      const tables = document.querySelectorAll('table');
+      tables.forEach((table) => {
+        const headerCells = table.querySelectorAll('thead tr th');
+        if (!headerCells.length) return;
+        const headers = Array.from(headerCells).map((th) => (th.textContent || '').replace(/\s+/g, ' ').trim());
+        const rows = table.querySelectorAll('tbody tr');
+        rows.forEach((row) => {
+          const cells = row.querySelectorAll('td');
+          cells.forEach((td, idx) => {
+            if (td.hasAttribute('colspan')) {
+              td.removeAttribute('data-label');
+              return;
+            }
+            const label = headers[idx] || '';
+            if (label && td.getAttribute('data-label') !== label) {
+              td.setAttribute('data-label', label);
+            }
+          });
+        });
+      });
+    };
+
+    syncTableLabels();
+    const observer = new MutationObserver(() => syncTableLabels());
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
   }, []);
 
   const checkAndSendServiceReminders = async () => {
@@ -1774,6 +1807,73 @@ export default function ServiceCenterApp() {
         laborCharges: totalLabor
       };
     });
+  };
+
+  const handleSavePickerJobPrice = async (job, rawPrice) => {
+    const parsedFee = Number(rawPrice);
+    if (rawPrice === '' || Number.isNaN(parsedFee) || parsedFee < 0) {
+      showNotification('Please enter a valid non-negative price.', 'error');
+      return;
+    }
+    const jobId = job.id || job._id;
+    const jobKey = jobId || job.jobCode || job.jobName;
+    const baseName = String(job.jobName || 'Service').replace(/\s*\(LKR\s+[\d,]+\)\s*$/i, '').trim();
+    const newJobName = `${baseName} (LKR ${parsedFee.toLocaleString()})`;
+    const baseCode = String(job.jobCode || 'JOB').replace(/[^A-Z0-9-]/gi, '').slice(0, 8).toUpperCase() || 'JOB';
+    const newJobCode = `${baseCode}-${String(Date.now()).slice(-4)}`;
+
+    try {
+      setSavingPickerJobId(jobKey);
+      const res = await apiFetch('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobCode: newJobCode,
+          jobName: newJobName,
+          category: job.category || 'Vehicle Service',
+          standardLaborFee: parsedFee,
+          nextServiceOdometer: Number(job.nextServiceOdometer) || 0,
+          description: job.description || '',
+          defaultChecklist: Array.isArray(job.defaultChecklist) ? job.defaultChecklist : []
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || 'Failed to add new service');
+      }
+      const createdJob = data.data || { jobCode: newJobCode, jobName: newJobName, standardLaborFee: parsedFee, nextServiceOdometer: Number(job.nextServiceOdometer) || 0 };
+      await loadJobs();
+      setServiceForm(prev => {
+        const currentList = Array.isArray(prev.selectedServices) ? prev.selectedServices : [];
+        const newEntry = {
+          jobCode: createdJob.jobCode || newJobCode,
+          jobName: createdJob.jobName || newJobName,
+          laborFee: parsedFee,
+          nextServiceOdometer: Number(createdJob.nextServiceOdometer) || 0
+        };
+        const hadOriginal = currentList.some(s => s.jobName === job.jobName);
+        const updatedList = hadOriginal
+          ? currentList.map(s => (s.jobName === job.jobName ? newEntry : s))
+          : [...currentList, newEntry];
+        const totalLabor = updatedList.reduce((sum, s) => sum + (Number(s.laborFee) || 0), 0);
+        return {
+          ...prev,
+          selectedServices: updatedList,
+          serviceType: updatedList.map(s => s.jobName).join(' + '),
+          laborCharges: totalLabor
+        };
+      });
+      setEditingPickerJobPrices(prev => {
+        const next = { ...prev };
+        delete next[jobKey];
+        return next;
+      });
+      showNotification(`Added "${newJobName}" as a new service in Services & Jobs List!`);
+    } catch (err) {
+      showNotification(err.message || 'Error adding new service', 'error');
+    } finally {
+      setSavingPickerJobId(null);
+    }
   };
 
   // Auto-fill recommended items for the selected package (e.g. Full Service items)
@@ -7119,34 +7219,102 @@ export default function ServiceCenterApp() {
                             </div>
                           </div>
 
-                          {/* Multi-Select Tick Dropdown Panel */}
+                          {/* Mini Popup Window for Choosing Services & Editing Prices */}
                           {showServicePickerDropdown && jobs.length > 0 && (
-                            <div className="bg-white border-2 border-indigo-300 rounded-xl shadow-lg p-3 space-y-2 z-30">
-                              <div className="max-h-48 overflow-y-auto">
-                                {(() => {
-                                  const q = serviceTypeSearchQuery.trim().toLowerCase();
-                                  const matches = q
-                                    ? jobs.filter(j =>
-                                      (j.jobName && j.jobName.toLowerCase().includes(q)) ||
-                                      (j.jobCode && j.jobCode.toLowerCase().includes(q)) ||
-                                      (j.category && j.category.toLowerCase().includes(q))
-                                    )
-                                    : jobs;
-                                  if (matches.length === 0) {
-                                    return <span className="text-xs text-slate-400 italic px-1">No services match &quot;{serviceTypeSearchQuery}&quot;</span>;
-                                  }
-                                  return (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                      {matches.map((j, idx) => {
-                                        const isSelected = (serviceForm.selectedServices || []).some(s => s.jobName === j.jobName);
-                                        return (
-                                          <label
-                                            key={`${j.id || j._id || j.jobCode || 'job'}-${idx}`}
-                                            className={`px-2.5 py-1.5 rounded text-xs font-bold transition flex items-center gap-2 cursor-pointer border ${isSelected
-                                              ? 'bg-indigo-50 text-indigo-900 border-indigo-400'
-                                              : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
-                                              }`}
-                                          >
+                            <div
+                              className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+                              onClick={() => {
+                                setShowServicePickerDropdown(false);
+                                setServiceTypeSearchQuery('');
+                                setEditingPickerJobPrices({});
+                              }}
+                            >
+                              <div
+                                className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[85vh]"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between shrink-0">
+                                  <div>
+                                    <h3 className="text-sm font-bold flex items-center gap-2">
+                                      <Wrench className="w-4 h-4 text-indigo-400" />
+                                      Choose Service &amp; Price
+                                    </h3>
+                                    <p className="text-[11px] text-slate-400">
+                                      Tick services to select or edit &amp; save their standard price ({jobs.length} services)
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowServicePickerDropdown(false);
+                                      setServiceTypeSearchQuery('');
+                                      setEditingPickerJobPrices({});
+                                    }}
+                                    className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition cursor-pointer"
+                                    title="Close"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                </div>
+
+                                <div className="p-3 border-b border-slate-100 bg-slate-50 shrink-0">
+                                  <div className="relative">
+                                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                    <input
+                                      type="text"
+                                      value={serviceTypeSearchQuery}
+                                      onChange={(e) => setServiceTypeSearchQuery(e.target.value)}
+                                      placeholder="Search service name, code, or category..."
+                                      className="w-full pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:ring-2 focus:ring-indigo-500 outline-none"
+                                      autoFocus
+                                    />
+                                    {serviceTypeSearchQuery && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setServiceTypeSearchQuery('')}
+                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="p-3 overflow-y-auto space-y-2 flex-1">
+                                  {(() => {
+                                    const q = serviceTypeSearchQuery.trim().toLowerCase();
+                                    const matches = q
+                                      ? jobs.filter(j =>
+                                        (j.jobName && j.jobName.toLowerCase().includes(q)) ||
+                                        (j.jobCode && j.jobCode.toLowerCase().includes(q)) ||
+                                        (j.category && j.category.toLowerCase().includes(q))
+                                      )
+                                      : jobs;
+                                    if (matches.length === 0) {
+                                      return (
+                                        <div className="text-center py-8 text-xs text-slate-400 italic">
+                                          No services match &quot;{serviceTypeSearchQuery}&quot;
+                                        </div>
+                                      );
+                                    }
+                                    return matches.map((j, idx) => {
+                                      const jobId = j.id || j._id;
+                                      const jobKey = jobId || j.jobCode || j.jobName || idx;
+                                      const selectedEntry = (serviceForm.selectedServices || []).find(s => s.jobName === j.jobName);
+                                      const isSelected = Boolean(selectedEntry);
+                                      const isEditingPrice = Object.prototype.hasOwnProperty.call(editingPickerJobPrices, jobKey);
+                                      const displayPrice = isSelected ? (Number(selectedEntry.laborFee) || 0) : (Number(j.standardLaborFee) || 0);
+                                      const isSaving = Boolean(savingPickerJobId && savingPickerJobId === jobKey);
+
+                                      return (
+                                        <div
+                                          key={`${jobKey}-${idx}`}
+                                          className={`px-3 py-2.5 rounded-xl text-xs transition flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 border ${isSelected
+                                            ? 'bg-indigo-50 text-indigo-950 border-indigo-400'
+                                            : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-200'
+                                            }`}
+                                        >
+                                          <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
                                             <input
                                               type="checkbox"
                                               checked={isSelected}
@@ -7157,27 +7325,116 @@ export default function ServiceCenterApp() {
                                                   handleServiceTypeChange(j.jobName);
                                                 }
                                               }}
-                                              className="w-3.5 h-3.5 accent-indigo-600 cursor-pointer shrink-0"
+                                              className="w-4 h-4 accent-indigo-600 cursor-pointer shrink-0"
                                             />
-                                            <span className="truncate">{j.jobName}</span>
+                                            <div className="min-w-0">
+                                              <div className="font-bold truncate">{j.jobName}</div>
+                                              {(j.jobCode || j.category) && (
+                                                <div className="text-[10px] text-slate-500 truncate">
+                                                  {[j.jobCode, j.category].filter(Boolean).join(' • ')}
+                                                </div>
+                                              )}
+                                            </div>
                                           </label>
-                                        );
-                                      })}
-                                    </div>
-                                  );
-                                })()}
-                              </div>
-                              <div className="flex justify-end pt-1 border-t border-slate-100">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setShowServicePickerDropdown(false);
-                                    setServiceTypeSearchQuery('');
-                                  }}
-                                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3 py-1 rounded-lg cursor-pointer"
-                                >
-                                  Done
-                                </button>
+
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            {isEditingPrice ? (
+                                              <>
+                                                <span className="text-[11px] font-bold text-slate-500">LKR</span>
+                                                <input
+                                                  type="number"
+                                                  min="0"
+                                                  step="any"
+                                                  value={editingPickerJobPrices[jobKey]}
+                                                  onChange={(e) =>
+                                                    setEditingPickerJobPrices(prev => ({ ...prev, [jobKey]: e.target.value }))
+                                                  }
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                      e.preventDefault();
+                                                      handleSavePickerJobPrice(j, editingPickerJobPrices[jobKey]);
+                                                    } else if (e.key === 'Escape') {
+                                                      setEditingPickerJobPrices(prev => {
+                                                        const next = { ...prev };
+                                                        delete next[jobKey];
+                                                        return next;
+                                                      });
+                                                    }
+                                                  }}
+                                                  className="w-24 px-2 py-1 border border-indigo-400 rounded-md text-xs font-bold text-slate-900 bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                                                />
+                                                <button
+                                                  type="button"
+                                                  disabled={isSaving}
+                                                  onClick={() => handleSavePickerJobPrice(j, editingPickerJobPrices[jobKey])}
+                                                  className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                >
+                                                  <Save className="w-3 h-3" />
+                                                  {isSaving ? 'Saving...' : 'Save'}
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setEditingPickerJobPrices(prev => {
+                                                      const next = { ...prev };
+                                                      delete next[jobKey];
+                                                      return next;
+                                                    })
+                                                  }
+                                                  className="bg-slate-200 hover:bg-slate-300 text-slate-700 p-1 rounded-md cursor-pointer"
+                                                  title="Cancel edit"
+                                                >
+                                                  <X className="w-3.5 h-3.5" />
+                                                </button>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <span className="font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
+                                                  LKR {displayPrice.toLocaleString()}
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setEditingPickerJobPrices(prev => ({
+                                                      ...prev,
+                                                      [jobKey]: String(displayPrice)
+                                                    }))
+                                                  }
+                                                  className="bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-700 border border-slate-200 px-2 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                                                  title="Edit Service Price"
+                                                >
+                                                  <Edit3 className="w-3 h-3" />
+                                                  Edit
+                                                </button>
+                                              </>
+                                            )}
+                                          </div>
+                                        </div>
+                                      );
+                                    });
+                                  })()}
+                                </div>
+
+                                <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 shrink-0">
+                                  <div className="text-xs font-bold text-slate-700">
+                                    {(serviceForm.selectedServices || []).length} selected
+                                    <span className="mx-1.5 text-slate-400">•</span>
+                                    <span className="text-emerald-700">
+                                      Total Labor: LKR {Number(serviceForm.laborCharges || 0).toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowServicePickerDropdown(false);
+                                      setServiceTypeSearchQuery('');
+                                      setEditingPickerJobPrices({});
+                                    }}
+                                    className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2 rounded-lg cursor-pointer"
+                                  >
+                                    Done
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           )}
@@ -7211,7 +7468,7 @@ export default function ServiceCenterApp() {
                                 ))
                               ) : (
                                 <div className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded text-[11px] font-bold">
-                                  âœ“ {serviceForm.serviceType} (LKR {Number(serviceForm.laborCharges).toLocaleString()})
+                                  ✓ {serviceForm.serviceType} (LKR {Number(serviceForm.laborCharges).toLocaleString()})
                                 </div>
                               )}
                             </div>
@@ -7967,74 +8224,79 @@ export default function ServiceCenterApp() {
             {/* Sub-View 3: SERVICE HISTORY (Search All Services & View Vehicle History) */}
             {vehicleSubTab === 'all_services' && !currentServiceVehicle && (
               <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                <div className="bg-slate-50 border-b border-slate-200 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
+                <div className="bg-slate-50 border-b border-slate-200 px-5 py-4 flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+                  <div className="flex-1 min-w-0">
                     <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                       <Layers className="w-5 h-5 text-emerald-600" />
                       Service History ({allServices.length})
                     </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Complete list of all vehicle services with vehicle number, payment method, and payment status.
-                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2 mt-3">
+                      <select
+                        value={fullServiceStatusFilter}
+                        onChange={(e) => setFullServiceStatusFilter(e.target.value)}
+                        className="bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                      >
+                        <option value="ALL">All Statuses ({allServices.length})</option>
+                        <option value="Waiting Payment">Waiting Payment ({waitingPaymentServices.length})</option>
+                        <option value="Paid">Paid ({allServices.length - waitingPaymentServices.length})</option>
+                      </select>
+
+                      <div className="relative w-full sm:w-64">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={fullServiceSearch}
+                          onChange={(e) => setFullServiceSearch(e.target.value)}
+                          placeholder="Search vehicle, invoice, method..."
+                          className="w-full bg-white border border-slate-300 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative w-full sm:w-52">
-                      <Search className="w-3.5 h-3.5 text-blue-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={historyVehicleSearch}
-                        onChange={(e) => setHistoryVehicleSearch(e.target.value)}
-                        placeholder="Search vehicle for history..."
-                        className="w-full bg-white border border-blue-300 rounded-lg pl-8 pr-3 py-2 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
+                  <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3 flex flex-col gap-2 shrink-0">
+                    <span className="text-xs font-bold text-blue-900 flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-blue-600" />
+                      Vehicle Service
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative w-full sm:w-52">
+                        <Search className="w-3.5 h-3.5 text-blue-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={historyVehicleSearch}
+                          onChange={(e) => setHistoryVehicleSearch(e.target.value)}
+                          placeholder="Search vehicle for history..."
+                          className="w-full bg-white border border-blue-300 rounded-lg pl-8 pr-3 py-2 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
 
-                    <select
-                      value={selectedServiceVehicleNo}
-                      onChange={(e) => {
-                        setSelectedServiceVehicleNo(e.target.value);
-                        setHistoryVehicleSearch('');
-                      }}
-                      className="bg-white border border-blue-300 rounded-lg px-3 py-2 text-xs font-bold text-blue-900 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                    >
-                      <option value="">View Vehicle History (Pick Vehicle)...</option>
-                      {vehicles
-                        .filter(v => {
-                          const hq = historyVehicleSearch.trim().toLowerCase();
-                          if (!hq) return true;
-                          return (
-                            (v.vehicleNo || '').toLowerCase().includes(hq) ||
-                            (v.csName || '').toLowerCase().includes(hq) ||
-                            (v.vModel || '').toLowerCase().includes(hq)
-                          );
-                        })
-                        .map(v => (
-                          <option key={v._id || v.id || v.vehicleNo} value={v.vehicleNo}>
-                            {v.vehicleNo} — {v.csName}
-                          </option>
-                        ))}
-                    </select>
-
-                    <select
-                      value={fullServiceStatusFilter}
-                      onChange={(e) => setFullServiceStatusFilter(e.target.value)}
-                      className="bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
-                    >
-                      <option value="ALL">All Statuses ({allServices.length})</option>
-                      <option value="Waiting Payment">Waiting Payment ({waitingPaymentServices.length})</option>
-                      <option value="Paid">Paid ({allServices.length - waitingPaymentServices.length})</option>
-                    </select>
-
-                    <div className="relative w-full sm:w-64">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={fullServiceSearch}
-                        onChange={(e) => setFullServiceSearch(e.target.value)}
-                        placeholder="Search vehicle, invoice, method..."
-                        className="w-full bg-white border border-slate-300 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
+                      <select
+                        value={selectedServiceVehicleNo}
+                        onChange={(e) => {
+                          setSelectedServiceVehicleNo(e.target.value);
+                          setHistoryVehicleSearch('');
+                        }}
+                        className="bg-white border border-blue-300 rounded-lg px-3 py-2 text-xs font-bold text-blue-900 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        <option value="">View Vehicle History (Pick Vehicle)...</option>
+                        {vehicles
+                          .filter(v => {
+                            const hq = historyVehicleSearch.trim().toLowerCase();
+                            if (!hq) return true;
+                            return (
+                              (v.vehicleNo || '').toLowerCase().includes(hq) ||
+                              (v.csName || '').toLowerCase().includes(hq) ||
+                              (v.vModel || '').toLowerCase().includes(hq)
+                            );
+                          })
+                          .map(v => (
+                            <option key={v._id || v.id || v.vehicleNo} value={v.vehicleNo}>
+                              {v.vehicleNo} — {v.csName}
+                            </option>
+                          ))}
+                      </select>
                     </div>
                   </div>
 
