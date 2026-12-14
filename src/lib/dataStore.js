@@ -216,6 +216,11 @@ export async function createItem(data, { fromSync = false } = {}) {
     category: (data.category || 'General').trim(),
     qtyOnHand: Number(data.qtyOnHand) || 0,
     stockUnit: (data.stockUnit || 'Units').trim(),
+    mlPerUnit: Number(data.mlPerUnit) || 0,
+    subUnitType: (data.subUnitType || 'ml').trim(),
+    remainingMl: data.remainingMl !== undefined
+      ? (Number(data.remainingMl) || 0)
+      : ((Number(data.qtyOnHand) || 0) > 0 && (Number(data.mlPerUnit) || 0) > 0 ? Number(data.mlPerUnit) : 0),
     costPrice: Number(data.costPrice) || 0,
     sellingPrice: Number(data.sellingPrice) || 0,
     stockDate: (data.stockDate || '').trim(),
@@ -263,6 +268,9 @@ export async function updateItem(id, data, { fromSync = false } = {}) {
   const cleanData = stripIds(data);
   if (cleanData.itemCode) cleanData.itemCode = cleanData.itemCode.trim().toUpperCase();
   if (cleanData.qtyOnHand !== undefined) cleanData.qtyOnHand = Number(cleanData.qtyOnHand);
+  if (cleanData.mlPerUnit !== undefined) cleanData.mlPerUnit = Number(cleanData.mlPerUnit) || 0;
+  if (cleanData.remainingMl !== undefined) cleanData.remainingMl = Number(cleanData.remainingMl) || 0;
+  if (cleanData.subUnitType !== undefined) cleanData.subUnitType = String(cleanData.subUnitType || 'ml').trim();
   if (cleanData.costPrice !== undefined) cleanData.costPrice = Number(cleanData.costPrice);
   if (cleanData.sellingPrice !== undefined) cleanData.sellingPrice = Number(cleanData.sellingPrice);
   const targetId = resolveOfflineId(id);
@@ -382,6 +390,35 @@ export async function getServiceRecordById(id) {
   return found ? { ...found, id: found._id || found.id } : null;
 }
 
+function applyPartStockDeduction(item, usedQty, part) {
+  let qtyOnHand = Number(item?.qtyOnHand) || 0;
+  const mlPerUnit = Number(item?.mlPerUnit) || 0;
+  let remainingMl = Number(item?.remainingMl) || 0;
+
+  if (mlPerUnit > 0 && part?.unit !== 'full_unit') {
+    if (qtyOnHand > 0 && remainingMl <= 0) {
+      remainingMl = mlPerUnit;
+    }
+    let toDeduct = usedQty;
+    while (toDeduct > 0 && qtyOnHand > 0) {
+      if (toDeduct < remainingMl) {
+        remainingMl -= toDeduct;
+        toDeduct = 0;
+      } else {
+        toDeduct -= remainingMl;
+        qtyOnHand -= 1;
+        remainingMl = qtyOnHand > 0 ? mlPerUnit : 0;
+      }
+    }
+    return { qtyOnHand, remainingMl };
+  }
+
+  return {
+    qtyOnHand: Math.max(0, qtyOnHand - usedQty),
+    remainingMl
+  };
+}
+
 async function deductStockForServiceParts(parts, isOnline) {
   if (!Array.isArray(parts) || parts.length === 0) return;
 
@@ -406,7 +443,9 @@ async function deductStockForServiceParts(parts, isOnline) {
         }
       }
       if (doc) {
-        doc.qtyOnHand = Math.max(0, (Number(doc.qtyOnHand) || 0) - usedQty);
+        const nextStock = applyPartStockDeduction(doc, usedQty, part);
+        doc.qtyOnHand = nextStock.qtyOnHand;
+        doc.remainingMl = nextStock.remainingMl;
         await doc.save();
         upsertSnapshotItem('items', { ...doc.toObject(), id: doc._id.toString() }, false);
       }
@@ -426,9 +465,11 @@ async function deductStockForServiceParts(parts, isOnline) {
         }
         if (idx !== -1) {
           const copy = [...list];
+          const nextStock = applyPartStockDeduction(copy[idx], usedQty, part);
           copy[idx] = {
             ...copy[idx],
-            qtyOnHand: Math.max(0, (Number(copy[idx].qtyOnHand) || 0) - usedQty),
+            qtyOnHand: nextStock.qtyOnHand,
+            remainingMl: nextStock.remainingMl,
             updatedAt: new Date().toISOString()
           };
           return copy;

@@ -18,6 +18,8 @@ const ServicePartSchema = new mongoose.Schema({
   supplier: { type: String, default: '' },
   supplierName: { type: String, default: '' },
   quantity: { type: Number, default: 1 },
+  unit: { type: String, default: '' },
+  isMlUsage: { type: Boolean, default: false },
   unitPrice: { type: Number, default: 0 },
   discount: { type: Number, default: 0 },
   total: { type: Number, default: 0 }

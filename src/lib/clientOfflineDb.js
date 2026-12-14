@@ -246,6 +246,39 @@ async function writeOfflineMutation(route, method, bodyObj) {
       deleted: false
     });
     await db[route.collection].put(record);
+    if (route.collection === 'services' && Array.isArray(record.parts) && record.parts.length > 0) {
+      const allItems = await db.items.toArray();
+      for (const part of record.parts) {
+        const usedQty = Number(part.quantity || part.qty) || 0;
+        if (usedQty <= 0) continue;
+        const code = (part.code || '').trim().toUpperCase();
+        const sup = (part.supplierName || part.supplier || '').trim();
+        const target = allItems.find(i => (part.itemId && (i.id === part.itemId || i._id === part.itemId)) || ((i.itemCode || '').toUpperCase() === code && (!sup || sup === 'General' || i.supplierName === sup)));
+        if (target) {
+          let qtyOnHand = Number(target.qtyOnHand) || 0;
+          const mlPerUnit = Number(target.mlPerUnit) || 0;
+          let remainingMl = Number(target.remainingMl) || 0;
+          if (mlPerUnit > 0 && part.unit !== 'full_unit') {
+            if (qtyOnHand > 0 && remainingMl <= 0) remainingMl = mlPerUnit;
+            let toDeduct = usedQty;
+            while (toDeduct > 0 && qtyOnHand > 0) {
+              if (toDeduct < remainingMl) {
+                remainingMl -= toDeduct;
+                toDeduct = 0;
+              } else {
+                toDeduct -= remainingMl;
+                qtyOnHand -= 1;
+                remainingMl = qtyOnHand > 0 ? mlPerUnit : 0;
+              }
+            }
+          } else {
+            qtyOnHand = Math.max(0, qtyOnHand - usedQty);
+          }
+          const updatedItem = { ...target, qtyOnHand, remainingMl, updatedAt: now };
+          await db.items.put(updatedItem);
+        }
+      }
+    }
     await db.outbox.add({
       opId,
       collection: route.collection,

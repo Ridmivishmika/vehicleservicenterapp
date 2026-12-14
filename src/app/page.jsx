@@ -656,6 +656,8 @@ export default function ServiceCenterApp() {
     qtyToAdd: '',
     stockUnit: 'Bottles',
     customStockUnit: '',
+    volumeUnit: 'L',
+    mlPerUnit: '',
     stockDate: new Date().toISOString().split('T')[0],
     stockTime: new Date().toTimeString().slice(0, 5)
   });
@@ -1719,7 +1721,8 @@ export default function ServiceCenterApp() {
       if (selectedVeh) {
         setServiceForm(prev => ({
           ...prev,
-          vehicleNo: selectedVeh.vehicleNo
+          vehicleNo: selectedVeh.vehicleNo,
+          parts: []
         }));
       }
     } else {
@@ -2104,7 +2107,7 @@ export default function ServiceCenterApp() {
         const q = Number(field === 'quantity' ? value : cur.quantity) || 0;
         const p = Number(field === 'unitPrice' ? value : cur.unitPrice) || 0;
         const d = Math.max(0, Number(field === 'discount' ? value : cur.discount) || 0);
-        cur.total = Math.max(0, q * p - d);
+        cur.total = Math.max(0, Math.round((q * p - d) * 100) / 100);
       }
       updated[index] = cur;
       return { ...prev, parts: updated };
@@ -2205,6 +2208,8 @@ export default function ServiceCenterApp() {
           supplier: p.supplier || p.supplierName || 'General',
           supplierName: p.supplier || p.supplierName || 'General',
           quantity: Number(p.quantity) || 1,
+          unit: p.unit || '',
+          isMlUsage: Boolean(p.isMlUsage),
           unitPrice: Number(p.unitPrice) || 0,
           discount: Number(p.discount) || 0,
           total: Number(p.total) || 0
@@ -2274,6 +2279,12 @@ export default function ServiceCenterApp() {
             ? `Service saved (LKR ${totalServiceCharges.toLocaleString()})! Tap "Print Bill" in History to view invoice.`
             : `Service recorded! Total Charges: LKR ${totalServiceCharges.toLocaleString()}`
         );
+        setServiceForm(prev => ({
+          ...prev,
+          parts: [],
+          discount: 0,
+          technicianNotes: ''
+        }));
         setVehicleSubTab('all_services');
         setServiceSubTab('history');
       } else {
@@ -2698,6 +2709,15 @@ export default function ServiceCenterApp() {
       return;
     }
     const addedQty = Number(stockEntryForm.qtyToAdd) || 0;
+    const rawVol = Number(stockEntryForm.mlPerUnit) || 0;
+    const isWeightUnit = stockEntryForm.volumeUnit === 'kg' || stockEntryForm.volumeUnit === 'g';
+    const computedMlPerUnit = (stockEntryForm.volumeUnit === 'L' || stockEntryForm.volumeUnit === 'kg')
+      ? rawVol * 1000
+      : ((stockEntryForm.volumeUnit === 'ml' || stockEntryForm.volumeUnit === 'g') ? rawVol : 0);
+    const mlPerUnitVal = computedMlPerUnit > 0 ? computedMlPerUnit : (Number(targetItem.mlPerUnit) || 0);
+    const subUnitTypeVal = computedMlPerUnit > 0
+      ? (isWeightUnit ? 'g' : 'ml')
+      : (targetItem.subUnitType || 'ml');
     const finalStockUnit = stockEntryForm.stockUnit === 'Other'
       ? (stockEntryForm.customStockUnit || '').trim()
       : (stockEntryForm.stockUnit || targetItem.stockUnit || 'Bottles');
@@ -2723,6 +2743,9 @@ export default function ServiceCenterApp() {
             sellingPrice: Number(stockEntryForm.sellingPrice) || 0,
             qtyOnHand: addedQty,
             stockUnit: finalStockUnit,
+            mlPerUnit: mlPerUnitVal,
+            subUnitType: subUnitTypeVal,
+            remainingMl: addedQty > 0 && mlPerUnitVal > 0 ? mlPerUnitVal : 0,
             stockDate,
             stockTime
           })
@@ -2740,6 +2763,9 @@ export default function ServiceCenterApp() {
             sellingPrice: Number(stockEntryForm.sellingPrice) || 0,
             qtyOnHand: addedQty,
             stockUnit: finalStockUnit,
+            mlPerUnit: mlPerUnitVal,
+            subUnitType: subUnitTypeVal,
+            remainingMl: addedQty > 0 && mlPerUnitVal > 0 ? mlPerUnitVal : 0,
             stockDate,
             stockTime
           })
@@ -2775,6 +2801,8 @@ export default function ServiceCenterApp() {
           qtyToAdd: '',
           stockUnit: 'Bottles',
           customStockUnit: '',
+          volumeUnit: 'L',
+          mlPerUnit: '',
           stockDate: new Date().toISOString().split('T')[0],
           stockTime: new Date().toTimeString().slice(0, 5)
         });
@@ -2818,6 +2846,9 @@ export default function ServiceCenterApp() {
       category: item.category || 'General',
       qtyOnHand: item.qtyOnHand ?? 0,
       stockUnit: item.stockUnit || 'Bottles',
+      mlPerUnit: item.mlPerUnit ?? 0,
+      subUnitType: item.subUnitType || 'ml',
+      remainingMl: item.remainingMl ?? 0,
       costPrice: item.costPrice ?? 0,
       sellingPrice: item.sellingPrice ?? 0,
       stockDate: item.stockDate || '',
@@ -2836,6 +2867,10 @@ export default function ServiceCenterApp() {
         body: JSON.stringify({
           ...editingItemRowData,
           qtyOnHand: nextQty,
+          mlPerUnit: Number(editingItemRowData.mlPerUnit) || 0,
+          remainingMl: editingItemRowData.remainingMl !== undefined
+            ? (Number(editingItemRowData.remainingMl) || 0)
+            : (nextQty > 0 && (Number(editingItemRowData.mlPerUnit) || 0) > 0 ? Number(editingItemRowData.mlPerUnit) : 0),
           costPrice: Number(editingItemRowData.costPrice) || 0,
           sellingPrice: Number(editingItemRowData.sellingPrice) || 0
         })
@@ -3131,8 +3166,13 @@ export default function ServiceCenterApp() {
 
     const foundId = found.id || found._id || '';
     const foundSupplier = found.supplierName || 'General';
+    const isMlItem = Number(found.mlPerUnit) > 0;
+    const subUnitLabel = found.subUnitType === 'g' ? 'g' : 'ml';
     const qty = Number(quickPartQty) > 0 ? Number(quickPartQty) : 1;
-    const price = Number(found.sellingPrice) || 0;
+    const price = isMlItem
+      ? Number(((Number(found.sellingPrice) || 0) / Number(found.mlPerUnit)).toFixed(4))
+      : (Number(found.sellingPrice) || 0);
+    const addedTotal = Math.round(qty * price * 100) / 100;
 
     setServiceForm(prev => {
       const existingIdx = prev.parts.findIndex(p => {
@@ -3150,8 +3190,10 @@ export default function ServiceCenterApp() {
           supplier: foundSupplier,
           supplierName: foundSupplier,
           quantity: newQty,
+          unit: isMlItem ? subUnitLabel : (updated[existingIdx].unit || found.stockUnit || ''),
+          isMlUsage: isMlItem || Boolean(updated[existingIdx].isMlUsage),
           discount: existingDis,
-          total: Math.max(0, newQty * updated[existingIdx].unitPrice - existingDis)
+          total: Math.max(0, Math.round((newQty * updated[existingIdx].unitPrice - existingDis) * 100) / 100)
         };
         return { ...prev, parts: updated };
       }
@@ -3167,15 +3209,21 @@ export default function ServiceCenterApp() {
             supplier: foundSupplier,
             supplierName: foundSupplier,
             quantity: qty,
+            unit: isMlItem ? subUnitLabel : (found.stockUnit || ''),
+            isMlUsage: isMlItem,
             unitPrice: price,
             discount: 0,
-            total: qty * price
+            total: addedTotal
           }
         ]
       };
     });
 
-    showNotification(`Added ${qty}x "${found.description}" (${found.supplierName || 'General'}) to bill (LKR ${(qty * price).toLocaleString()})`);
+    showNotification(
+      isMlItem
+        ? `Added ${qty.toLocaleString()} ${subUnitLabel} of "${found.description}" (${found.supplierName || 'General'}) to bill (LKR ${addedTotal.toLocaleString()})`
+        : `Added ${qty}x "${found.description}" (${found.supplierName || 'General'}) to bill (LKR ${addedTotal.toLocaleString()})`
+    );
     setQuickSelectedPartCode('');
     setQuickPartQty(1);
   };
@@ -4900,6 +4948,7 @@ export default function ServiceCenterApp() {
                             >
                               <option value="Bottles">Bottles</option>
                               <option value="Barrels">Barrels</option>
+                              <option value="Nipples">Nipples</option>
                               <option value="Liters (L)">Liters (L)</option>
                               <option value="Milliliters (ml)">Milliliters (ml)</option>
                               <option value="Pieces">Pieces</option>
@@ -4918,8 +4967,58 @@ export default function ServiceCenterApp() {
                                 placeholder="Enter unit name (e.g. Boxes, Drums)..."
                                 className="mt-1.5 w-full bg-white border border-blue-400 rounded px-2.5 py-1.5 text-xs text-slate-900 font-semibold outline-none focus:ring-1 focus:ring-blue-500"
                                 required
-                              />
+                            />
                             )}
+                          </div>
+                        </div>
+
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2">
+                          <div>
+                            <label className="block font-bold text-slate-700 text-[11px] mb-1">
+                              Sub-Unit Measurement (Liters / ml / kg / Grams) — Optional
+                            </label>
+                            <select
+                              value={stockEntryForm.volumeUnit ?? 'L'}
+                              onChange={(e) => setStockEntryForm({ ...stockEntryForm, volumeUnit: e.target.value })}
+                              className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-900 font-semibold outline-none focus:ring-1 focus:ring-blue-500"
+                            >
+                              <option value="L">Liters (L)</option>
+                              <option value="ml">Milliliters (ml)</option>
+                              <option value="kg">Kilograms (kg)</option>
+                              <option value="g">Grams (g)</option>
+                              <option value="">None (Standard Count)</option>
+                            </select>
+                          </div>
+
+                          <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-2.5">
+                            <label className="block font-bold text-blue-900 text-[11px] mb-1">
+                              {(stockEntryForm.volumeUnit === 'kg' || stockEntryForm.volumeUnit === 'g')
+                                ? `Weight per Unit (${stockEntryForm.volumeUnit})`
+                                : `Volume per Unit (${stockEntryForm.volumeUnit === 'ml' ? 'ml' : 'L'})`}
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={stockEntryForm.mlPerUnit}
+                              onChange={(e) => setStockEntryForm({ ...stockEntryForm, mlPerUnit: e.target.value })}
+                              placeholder={
+                                stockEntryForm.volumeUnit === 'ml'
+                                  ? 'e.g. 200000 for 200L Barrel, 500 for 500ml Bottle'
+                                  : stockEntryForm.volumeUnit === 'g'
+                                    ? 'e.g. 500 for 500g Grease Nipple/Tube (optional)'
+                                    : stockEntryForm.volumeUnit === 'kg'
+                                      ? 'e.g. 1 for 1kg Grease Nipple, 18 for 18kg Pail (optional)'
+                                      : 'e.g. 200 for 200L Barrel, 4 for 4L Can (optional)'
+                              }
+                              className="w-full bg-white border border-blue-300 rounded px-3 py-1.5 text-xs text-slate-900 font-mono font-bold outline-none focus:ring-1 focus:ring-blue-500"
+                            />
+                            <p className="text-[10px] text-blue-700 mt-1">
+                              {(stockEntryForm.volumeUnit === 'L' || stockEntryForm.volumeUnit === 'kg') && Number(stockEntryForm.mlPerUnit) > 0
+                                ? `= ${(Number(stockEntryForm.mlPerUnit) * 1000).toLocaleString()} ${stockEntryForm.volumeUnit === 'kg' ? 'g' : 'ml'} per ${stockEntryForm.stockUnit === 'Other' ? (stockEntryForm.customStockUnit || 'Unit') : stockEntryForm.stockUnit}. `
+                                : ''}
+                              Services deduct in <strong>{(stockEntryForm.volumeUnit === 'kg' || stockEntryForm.volumeUnit === 'g') ? 'g (grams)' : 'ml'}</strong> and unit stock reduces only after a full unit&apos;s {(stockEntryForm.volumeUnit === 'kg' || stockEntryForm.volumeUnit === 'g') ? 'grams finish' : 'ml finishes'}.
+                            </p>
                           </div>
                         </div>
 
@@ -5186,7 +5285,12 @@ export default function ServiceCenterApp() {
                                   </span>
                                 </td>
                                 <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-800">
-                                  {item.qtyOnHand} {item.stockUnit || ''}
+                                  <div>{item.qtyOnHand} {item.stockUnit || ''}</div>
+                                  {Number(item.mlPerUnit) > 0 && (
+                                    <div className="text-[10px] font-semibold text-blue-700 mt-0.5">
+                                      {Number(item.remainingMl || (item.qtyOnHand > 0 ? item.mlPerUnit : 0)).toLocaleString()} / {Number(item.mlPerUnit).toLocaleString()} {item.subUnitType === 'g' ? 'g' : 'ml'} left
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono text-slate-600">
                                   {Number(item.costPrice || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
@@ -7556,24 +7660,47 @@ export default function ServiceCenterApp() {
                                   .map((item, itemIdx) => (
                                     <option key={item.id || item._id || `${item.itemCode}-${itemIdx}`} value={item.id || item._id || item.itemCode}>
                                       {item.supplierName ? `[${item.supplierName}] ` : '[General] '}
-                                      {item.description} ({item.itemCode}) — LKR {Number(item.sellingPrice || 0).toLocaleString()} (Stock: {item.qtyOnHand || 0})
+                                      {item.description} ({item.itemCode}) — LKR {Number(item.sellingPrice || 0).toLocaleString()} (
+                                      {Number(item.mlPerUnit) > 0
+                                        ? `Stock: ${item.qtyOnHand || 0} ${item.stockUnit || 'Barrels'} • ${Number(item.remainingMl || (item.qtyOnHand > 0 ? item.mlPerUnit : 0)).toLocaleString()} ${item.subUnitType === 'g' ? 'g' : 'ml'} left`
+                                        : `Stock: ${item.qtyOnHand || 0}`}
+                                      )
                                     </option>
                                   ))}
                               </select>
                             </div>
 
-                            <div className="w-full md:w-24">
-                              <label className="block text-[11px] font-bold uppercase tracking-wider text-blue-900 mb-1">
-                                Quantity:
-                              </label>
-                              <input
-                                type="number"
-                                min="1"
-                                value={quickPartQty}
-                                onChange={(e) => setQuickPartQty(e.target.value)}
-                                className="w-full bg-white border border-blue-300 rounded-lg px-3 py-2 text-xs font-black text-slate-900 text-center outline-none focus:ring-2 focus:ring-blue-500"
-                              />
-                            </div>
+                            {(() => {
+                              const selQuick = catalogItems.find(
+                                i => i.id === quickSelectedPartCode || i._id === quickSelectedPartCode || i.itemCode === quickSelectedPartCode
+                              );
+                              const isMlMode = Number(selQuick?.mlPerUnit) > 0;
+                              const subLabel = selQuick?.subUnitType === 'g' ? 'g' : 'ml';
+                              const enteredQty = Number(quickPartQty) > 0 ? Number(quickPartQty) : 0;
+                              const estPrice = isMlMode
+                                ? Math.round((enteredQty * ((Number(selQuick.sellingPrice) || 0) / Number(selQuick.mlPerUnit))) * 100) / 100
+                                : 0;
+                              return (
+                                <div className="w-full md:w-36">
+                                  <label className="block text-[11px] font-bold uppercase tracking-wider text-blue-900 mb-1">
+                                    {isMlMode ? `Usage (${subLabel}):` : 'Quantity:'}
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={quickPartQty}
+                                    onChange={(e) => setQuickPartQty(e.target.value)}
+                                    className="w-full bg-white border border-blue-300 rounded-lg px-3 py-2 text-xs font-black text-slate-900 text-center outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                  {isMlMode && (
+                                    <div className="text-[10px] font-semibold text-blue-700 mt-0.5 text-center leading-tight">
+                                      <div>{Number(selQuick.remainingMl || (selQuick.qtyOnHand > 0 ? selQuick.mlPerUnit : 0)).toLocaleString()} {subLabel} left</div>
+                                      <div className="text-emerald-700 font-bold">Est: LKR {estPrice.toLocaleString()}</div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                             <div className="w-full md:w-auto">
                               <button
@@ -7616,13 +7743,35 @@ export default function ServiceCenterApp() {
                                         {p.name || '-'}
                                         {p.code ? <span className="ml-1.5 font-mono text-[11px] text-blue-700">({p.code})</span> : null}
                                       </div>
-                                      {Number(p.quantity) > 1 && (
-                                        <div className="text-[10px] text-slate-500">Qty: {p.quantity}</div>
+                                      {(p.isMlUsage || p.unit === 'ml' || p.unit === 'g') ? (
+                                        <div className="flex items-center gap-1.5 mt-1">
+                                          <span className="text-[10px] font-semibold text-blue-700">Usage:</span>
+                                          <input
+                                            type="number"
+                                            min="1"
+                                            value={p.quantity}
+                                            onChange={(e) => handlePartFieldChange(idx, 'quantity', e.target.value)}
+                                            className="w-20 bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-blue-900 text-right outline-none"
+                                          />
+                                          <span className="text-[10px] font-semibold text-blue-700">{p.unit === 'g' ? 'g' : 'ml'}</span>
+                                        </div>
+                                      ) : (
+                                        <div className="flex items-center gap-1.5 mt-1">
+                                          <span className="text-[10px] text-slate-500">Qty:</span>
+                                          <input
+                                            type="number"
+                                            min="1"
+                                            value={p.quantity}
+                                            onChange={(e) => handlePartFieldChange(idx, 'quantity', e.target.value)}
+                                            className="w-16 bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-slate-800 text-right outline-none"
+                                          />
+                                        </div>
                                       )}
                                     </td>
                                     <td className="p-2">
                                       <input
                                         type="number"
+                                        step="any"
                                         value={p.unitPrice}
                                         onChange={(e) => handlePartFieldChange(idx, 'unitPrice', e.target.value)}
                                         min="0"
@@ -10311,6 +10460,7 @@ export default function ServiceCenterApp() {
                                 >
                                   <option value="Bottles">Bottles</option>
                                   <option value="Barrels">Barrels</option>
+                                  <option value="Nipples">Nipples</option>
                                   <option value="Liters (L)">Liters (L)</option>
                                   <option value="Milliliters (ml)">Milliliters (ml)</option>
                                   <option value="Pieces">Pieces</option>
@@ -10320,6 +10470,18 @@ export default function ServiceCenterApp() {
                                   <option value="Meters">Meters</option>
                                   <option value="Units">Units</option>
                                 </select>
+                              </div>
+                              <div className="flex items-center gap-1 mt-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={editingItemRowData.mlPerUnit ?? 0}
+                                  onChange={(e) => setEditingItemRowData({ ...editingItemRowData, mlPerUnit: e.target.value })}
+                                  placeholder="ml/unit"
+                                  title="Volume per barrel/unit in ml"
+                                  className="w-20 bg-white border border-blue-300 rounded px-1.5 py-0.5 font-mono text-[10px] text-center"
+                                />
+                                <span className="text-[10px] text-slate-500">{editingItemRowData.subUnitType === 'g' ? 'g/unit' : 'ml/unit'}</span>
                               </div>
                             </td>
                             <td className="p-1.5">
@@ -10374,7 +10536,12 @@ export default function ServiceCenterApp() {
                             </span>
                           </td>
                           <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-800">
-                            {item.qtyOnHand} {item.stockUnit || ''}
+                            <div>{item.qtyOnHand} {item.stockUnit || ''}</div>
+                            {Number(item.mlPerUnit) > 0 && (
+                              <div className="text-[10px] font-semibold text-blue-700 mt-0.5">
+                                {Number(item.remainingMl || (item.qtyOnHand > 0 ? item.mlPerUnit : 0)).toLocaleString()} / {Number(item.mlPerUnit).toLocaleString()} {item.subUnitType === 'g' ? 'g' : 'ml'} left
+                              </div>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono text-slate-600">
                             {Number(item.costPrice || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
